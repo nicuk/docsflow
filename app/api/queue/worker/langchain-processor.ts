@@ -8,8 +8,9 @@
  */
 
 import { createClient } from '@supabase/supabase-js';
-import { RecursiveCharacterTextSplitter } from 'langchain/text_splitter';
-import { Document } from 'langchain/document';
+import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
+import { Document } from '@langchain/core/documents';
+import { loadPdfPages } from './pdf-pages';
 import { Pinecone } from '@pinecone-database/pinecone';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -58,9 +59,12 @@ export async function processDocumentWithLangChain(
     
     try {
       if (mimeType.includes('pdf')) {
-        const { PDFLoader } = await import('@langchain/community/document_loaders/fs/pdf');
-        const loader = new PDFLoader(tempFilePath);
-        docs = await loader.load();
+        docs = (await loadPdfPages(buffer)).map(
+          (page) => new Document({
+            pageContent: page.text,
+            metadata: { source: tempFilePath, loc: { pageNumber: page.pageNumber } },
+          }),
+        );
       } else if (mimeType.includes('word') || mimeType.includes('docx') || mimeType.includes('msword')) {
         try {
           // Use mammoth with buffer (faster - no disk I/O on Vercel serverless)

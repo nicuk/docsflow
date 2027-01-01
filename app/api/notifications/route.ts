@@ -1,6 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { supabase } from '@/lib/supabase';
 import { isTenantAdmin, requireMember } from '@/lib/server-auth';
+import { parseBody } from '@/lib/validation';
+
+const idField = z.string().max(100);
+
+const createSchema = z.object({
+  tenantId: idField.nullish(),
+  userId: idField.nullish(),
+  title: z.string().trim().min(1).max(200),
+  message: z.string().trim().min(1).max(5000),
+  type: z.string().max(50).default('info'),
+});
+
+const markReadSchema = z.object({
+  tenantId: idField.nullish(),
+  userId: idField.nullish(),
+  notificationIds: z.array(idField).max(500).nullish(),
+  markAllAsRead: z.boolean().nullish(),
+});
 
 /*
  * Tenant and user come from the verified session, never from the query or
@@ -86,18 +105,13 @@ export async function GET(request: NextRequest) {
 // notification is shown in-app as coming from the product.
 export async function POST(request: NextRequest) {
   try {
-    const { tenantId: requestedTenantId, userId, title, message, type = 'info' } = await request.json();
+    const body = await parseBody(request, createSchema);
+    if (body instanceof NextResponse) return body;
+    const { tenantId: requestedTenantId, userId, title, message, type } = body;
 
     const admin = await requireMember({ admin: true, tenantId: requestedTenantId ?? null });
     if (admin instanceof NextResponse) return admin;
     const tenantId = admin.tenantId;
-
-    if (!title || !message) {
-      return NextResponse.json({
-        success: false,
-        error: 'Missing required fields: title, message'
-      }, { status: 400 });
-    }
 
     if (!supabase) {
       return NextResponse.json({
@@ -144,8 +158,9 @@ export async function POST(request: NextRequest) {
 // PATCH - Mark notifications as read
 export async function PATCH(request: NextRequest) {
   try {
-    const { notificationIds, tenantId: requestedTenantId, markAllAsRead, userId: requestedUserId } =
-      await request.json();
+    const body = await parseBody(request, markReadSchema);
+    if (body instanceof NextResponse) return body;
+    const { notificationIds, tenantId: requestedTenantId, markAllAsRead, userId: requestedUserId } = body;
 
     const member = await requireMember({ tenantId: requestedTenantId ?? null });
     if (member instanceof NextResponse) return member;

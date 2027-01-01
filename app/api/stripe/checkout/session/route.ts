@@ -1,23 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createCheckoutSession, STRIPE_PRICE_IDS } from '@/lib/stripe-client';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { parseBody } from '@/lib/validation';
+
+const checkoutSchema = z.object({
+  planType: z.enum(['starter', 'professional', 'enterprise', 'unlimited']),
+  tenantId: z.string().min(1).max(100),
+});
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const body = await parseBody(request, checkoutSchema);
+    if (body instanceof NextResponse) return body;
     const { planType, tenantId } = body;
 
-    // Validate required fields
-    if (!planType || !tenantId) {
-      return NextResponse.json(
-        { error: 'Missing required fields: planType, tenantId' },
-        { status: 400 }
-      );
-    }
-
-    // Validate plan type
-    const priceId = STRIPE_PRICE_IDS[planType as keyof typeof STRIPE_PRICE_IDS];
+    // Empty when the plan's price is not configured in this environment.
+    const priceId = STRIPE_PRICE_IDS[planType];
     if (!priceId) {
       return NextResponse.json(
         { error: 'Invalid plan type' },

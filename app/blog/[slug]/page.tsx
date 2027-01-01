@@ -2,7 +2,7 @@ import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { MDXRemote } from 'next-mdx-remote/rsc';
 import { getAllSlugs, getPostBySlug } from '@/lib/blog';
-import { useMDXComponents } from '@/components/blog/mdx-components';
+import { useMDXComponents as getMDXComponents } from '@/components/blog/mdx-components';
 import CtaBanner from '@/components/blog/cta-banner';
 import Link from 'next/link';
 
@@ -104,7 +104,7 @@ export default async function BlogPostPage({
   const post = getPostBySlug(slug);
   if (!post) notFound();
 
-  const components = useMDXComponents();
+  const components = getMDXComponents();
 
   return (
     <>

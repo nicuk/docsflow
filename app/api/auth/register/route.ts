@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { cookies } from 'next/headers';
 import { createServerClient } from '@supabase/ssr';
 import { getCORSHeaders } from '@/lib/utils';
 import { createCORSResponse } from '@/lib/cookie-utils';
+import { emailField, parseBody } from '@/lib/validation';
 import type { TenantRelation } from '@/types/database';
+
+// Password strength is Supabase Auth's rule; this only bounds the input.
+const registerSchema = z.object({
+  email: emailField,
+  password: z.string().min(1).max(200),
+  companyName: z.string().max(200).nullish(),
+});
 
 export async function OPTIONS(request: NextRequest) {
   const origin = request.headers.get('origin');
@@ -18,15 +27,10 @@ export async function POST(request: NextRequest) {
     // tenantId / accessLevel in the body are ignored. A new account belongs to
     // no tenant and has member access; it gets a tenant by creating one in
     // onboarding or by accepting an invitation, never by naming one here.
-    const { email, password, companyName } = await request.json();
+    const body = await parseBody(request, registerSchema, corsHeaders);
+    if (body instanceof NextResponse) return body;
+    const { email, password, companyName } = body;
     const accessLevel = 2;
-
-    if (!email || !password) {
-      return NextResponse.json(
-        { error: 'Email and password are required' },
-        { status: 400, headers: corsHeaders }
-      );
-    }
 
     const cookieStore = await cookies();
     const supabase = createServerClient(

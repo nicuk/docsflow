@@ -1,6 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { supabase } from '@/lib/supabase';
 import { getCORSHeaders } from '@/lib/utils';
+import { emailField, parseBody, roleField } from '@/lib/validation';
+
+const accessRequestSchema = z.object({
+  tenantSubdomain: z.string().trim().min(1).max(63),
+  userEmail: emailField,
+  userName: z.string().trim().min(1).max(200),
+  requestedRole: roleField.default('user'),
+  requestedAccessLevel: z.number().int().min(1).max(5).default(3),
+  requestReason: z.string().max(2000).nullish(),
+});
 
 /**
  * Access Request API
@@ -12,22 +23,9 @@ export async function POST(request: NextRequest) {
   const corsHeaders = getCORSHeaders(origin);
 
   try {
-    const { 
-      tenantSubdomain, 
-      userEmail, 
-      userName, 
-      requestedRole = 'user', 
-      requestedAccessLevel = 3, 
-      requestReason 
-    } = await request.json();
-
-    // Validate required fields
-    if (!tenantSubdomain || !userEmail || !userName) {
-      return NextResponse.json(
-        { error: 'tenantSubdomain, userEmail, and userName are required' },
-        { status: 400, headers: corsHeaders }
-      );
-    }
+    const body = await parseBody(request, accessRequestSchema, corsHeaders);
+    if (body instanceof NextResponse) return body;
+    const { tenantSubdomain, userEmail, userName, requestedRole, requestedAccessLevel, requestReason } = body;
 
     // Get tenant ID from subdomain
     const { data: tenant, error: tenantError } = await supabase!

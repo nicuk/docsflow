@@ -1,7 +1,16 @@
+import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { supabase } from '@/lib/supabase';
 import { sendInvitationEmail } from '@/lib/email';
 import { requireMember } from '@/lib/server-auth';
+import { emailField, parseBody, roleField } from '@/lib/validation';
+
+const inviteSchema = z.object({
+  email: emailField,
+  role: roleField,
+  access_level: z.number().int().min(1).max(2).nullish(),
+});
 
 /**
  * Admin invite user API endpoint.
@@ -10,32 +19,10 @@ import { requireMember } from '@/lib/server-auth';
 
 export async function POST(request: NextRequest) {
   try {
-    const { email, role, access_level } = await request.json();
-
-    // Validate required fields
-    if (!email || !role) {
-      return NextResponse.json({
-        success: false,
-        error: 'Email and role are required'
-      }, { status: 400 });
-    }
-
-    // Validate access level
-    const accessLevel = access_level || (role === 'admin' ? 1 : 2);
-    if (accessLevel < 1 || accessLevel > 2) {
-      return NextResponse.json({
-        success: false,
-        error: 'Access level must be 1 or 2'
-      }, { status: 400 });
-    }
-
-    // Validate role
-    if (!['admin', 'user', 'viewer'].includes(role)) {
-      return NextResponse.json({
-        success: false,
-        error: 'Role must be admin, user, or viewer'
-      }, { status: 400 });
-    }
+    const body = await parseBody(request, inviteSchema);
+    if (body instanceof NextResponse) return body;
+    const { email, role } = body;
+    const accessLevel = body.access_level ?? (role === 'admin' ? 1 : 2);
 
     // The inviter must be a signed-in admin, and invites go into the inviter's
     // own tenant. This used to read the tenant and admin id from headers and
@@ -90,9 +77,8 @@ export async function POST(request: NextRequest) {
       }, { status: 409 });
     }
 
-    // Generate invitation token
-    const invitationToken = Math.random().toString(36).substring(2, 15) + 
-                           Math.random().toString(36).substring(2, 15);
+    // The token alone grants access to the workspace, so it must be unguessable.
+    const invitationToken = randomBytes(32).toString('hex');
     
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7); // 7 days

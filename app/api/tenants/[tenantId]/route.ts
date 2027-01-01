@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { redis, safeRedisOperation } from '@/lib/redis';
 import { createClient } from '@supabase/supabase-js';
 import { requireMember } from '@/lib/server-auth';
+import { parseBody } from '@/lib/validation';
 
 // SECURITY FIX: Use secure database service
 import { SecureDocumentService, SecureTenantService, SecureUserService } from '@/lib/secure-database';
@@ -27,8 +29,20 @@ interface TenantData {
 const TENANT_CACHE_TTL = 60 * 60; // 1 hour in seconds
 const TENANT_CACHE_PREFIX = 'tenant:';
 
-/** Columns a tenant admin may change through PUT. */
-const UPDATABLE_TENANT_FIELDS = new Set(['name', 'industry', 'logo_url', 'theme', 'settings']);
+/**
+ * Columns a tenant admin may change through PUT. Only presentation fields:
+ * plan, billing status, subdomain and id change through Stripe and support
+ * flows. zod drops any other key.
+ */
+const updateTenantSchema = z
+  .object({
+    name: z.string().trim().min(1).max(200),
+    industry: z.string().max(100),
+    logo_url: z.union([z.url({ protocol: /^https?$/ }), z.literal('')]).nullable(),
+    theme: z.record(z.string(), z.unknown()),
+    settings: z.record(z.string(), z.unknown()),
+  })
+  .partial();
 
 // Create Supabase client with service role for public tenant metadata
 // This bypasses RLS policies that block anon access to tenant branding data
@@ -145,12 +159,8 @@ export async function PUT(
     const check = await requireMember({ admin: true, tenantId: target.id });
     if (check instanceof NextResponse) return check;
 
-    // Only presentation fields are writable here. Plan, billing status,
-    // subdomain and id change through Stripe and support flows, never a PUT.
-    const body = await request.json();
-    const updates = Object.fromEntries(
-      Object.entries(body ?? {}).filter(([key]) => UPDATABLE_TENANT_FIELDS.has(key)),
-    );
+    const updates = await parseBody(request, updateTenantSchema);
+    if (updates instanceof NextResponse) return updates;
     if (Object.keys(updates).length === 0) {
       return NextResponse.json({ error: 'No updatable fields supplied' }, { status: 400 });
     }

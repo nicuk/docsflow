@@ -1,10 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { auth, currentUser } from '@clerk/nextjs/server';
 import { clerkClient } from '@clerk/nextjs/server';
 import { createClient } from '@supabase/supabase-js';
 import { getCORSHeaders } from '@/lib/utils';
 import { verifiedPrimaryEmail } from '@/lib/server-auth';
 import { detectGibberish, generatePersonaPrompts, INDUSTRY_PRESETS } from '@/lib/persona-prompt-generator';
+import { parseBody } from '@/lib/validation';
+
+// `userRole` may still arrive from older clients; the schema drops it. A role
+// is never chosen by the caller: the creator of a new tenant is its admin, and
+// anyone else joins through an invitation, which carries the role.
+const onboardingSchema = z.object({
+  subdomain: z
+    .string()
+    .max(200)
+    .transform((s) => s.toLowerCase().trim().replace(/[^a-z0-9-]/g, ''))
+    .pipe(z.string().min(1, 'Subdomain is required').max(63)),
+  industry: z.string().max(100).nullish(),
+  businessName: z.string().max(200).nullish(),
+  displayName: z.string().max(200).nullish(),
+  responses: z.record(z.string(), z.unknown()).nullish(),
+});
 
 /**
  * 🎯 CLERK MIGRATION: Atomic onboarding completion
@@ -20,22 +37,10 @@ export async function POST(request: NextRequest) {
   const corsHeaders = getCORSHeaders(origin);
 
   try {
-    // `userRole` may still arrive from older clients; it is deliberately ignored.
-    // A role is never chosen by the caller: the creator of a new tenant is its
-    // admin, and anyone else joins through an invitation, which carries the role.
-    const { subdomain, industry, businessName, responses, displayName } = await request.json();
-    
-    // Validate required fields
-    if (!subdomain) {
-      return NextResponse.json(
-        { error: 'Subdomain is required' },
-        { status: 400, headers: corsHeaders }
-      );
-    }
+    const body = await parseBody(request, onboardingSchema, corsHeaders);
+    if (body instanceof NextResponse) return body;
+    const { subdomain: cleanSubdomain, industry, businessName, responses, displayName } = body;
 
-    // Clean subdomain
-    const cleanSubdomain = subdomain.toLowerCase().trim().replace(/[^a-z0-9-]/g, '');
-    
     // Get authenticated user
     const { userId } = await auth();
     const user = await currentUser();
