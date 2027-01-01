@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { resolveRedirect } from '@/lib/safe-redirect';
 
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
   const code = requestUrl.searchParams.get('code');
-  const next = requestUrl.searchParams.get('next') || '/dashboard';
+  const redirectUrl = resolveRedirect(requestUrl.searchParams.get('next'));
 
   if (code) {
     const supabase = createClient(
@@ -17,9 +18,6 @@ export async function GET(request: NextRequest) {
     if (!error && data?.session) {
       // Get user details
       const { data: { user } } = await supabase.auth.getUser();
-      
-      // Redirect to dashboard or next URL
-      const redirectUrl = new URL(next, 'https://docsflow.app');
       
       const response = NextResponse.redirect(redirectUrl);
       

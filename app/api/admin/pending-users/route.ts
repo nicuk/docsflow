@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireMember } from '@/lib/server-auth';
 import { supabase } from '@/lib/supabase';
@@ -189,7 +190,8 @@ async function handleAccessRequestAction(action: string, requestId: string, reas
     }
 
     // Create user invitation
-    const invitationToken = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+    // The token alone grants access to the workspace, so it must be unguessable.
+    const invitationToken = randomBytes(32).toString('hex');
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7); // 7 days
 

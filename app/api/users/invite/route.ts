@@ -1,11 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { supabase } from '@/lib/supabase';
 import { sendInvitationEmail } from '@/lib/email';
 import { requireMember } from '@/lib/server-auth';
+import { emailField, parseBody, roleField } from '@/lib/validation';
+
+const inviteSchema = z.object({
+  email: emailField,
+  role: roleField,
+  accessLevel: z.number().int().min(1).max(5),
+  inviterName: z.string().trim().min(1).max(200),
+  tenantId: z.string().max(100).nullish(),
+});
 
 export async function POST(request: NextRequest) {
   try {
-    const { email, role, accessLevel, inviterName, tenantId: requestedTenantId } = await request.json();
+    const body = await parseBody(request, inviteSchema);
+    if (body instanceof NextResponse) return body;
+    const { email, role, accessLevel, inviterName, tenantId: requestedTenantId } = body;
 
     // Only a signed-in admin may invite, and only into their own tenant. This
     // route used to take the tenant from the body with no auth at all, and it
@@ -13,30 +25,6 @@ export async function POST(request: NextRequest) {
     const check = await requireMember({ admin: true, tenantId: requestedTenantId ?? null });
     if (check instanceof NextResponse) return check;
     const tenantId = check.tenantId;
-
-    // Validate required fields
-    if (!email || !role || !accessLevel || !inviterName) {
-      return NextResponse.json({
-        success: false,
-        error: 'Missing required fields: email, role, accessLevel, inviterName'
-      }, { status: 400 });
-    }
-
-    // Validate access level
-    if (accessLevel < 1 || accessLevel > 5) {
-      return NextResponse.json({
-        success: false,
-        error: 'Access level must be between 1 and 5'
-      }, { status: 400 });
-    }
-
-    // Validate role
-    if (!['admin', 'user', 'viewer'].includes(role)) {
-      return NextResponse.json({
-        success: false,
-        error: 'Role must be admin, user, or viewer'
-      }, { status: 400 });
-    }
 
     // Check if tenant exists and get its info
     const { data: tenant, error: tenantError } = await supabase!

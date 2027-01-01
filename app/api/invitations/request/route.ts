@@ -1,6 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
 import { getCORSHeaders } from '@/lib/utils';
+import { emailField, parseBody } from '@/lib/validation';
+
+const invitationRequestSchema = z.object({
+  subdomain: z.string().trim().min(1).max(63),
+  userEmail: emailField,
+  companyName: z.string().max(200).nullish(),
+  message: z.string().trim().min(1).max(2000),
+  requestType: z.string().max(50).nullish(),
+});
 
 function getSupabaseClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -19,16 +29,9 @@ export async function POST(request: NextRequest) {
   const corsHeaders = getCORSHeaders(origin);
 
   try {
-    const body = await request.json();
+    const body = await parseBody(request, invitationRequestSchema, corsHeaders);
+    if (body instanceof NextResponse) return body;
     const { subdomain, userEmail, companyName, message, requestType } = body;
-
-    // Validate required fields
-    if (!subdomain || !userEmail || !message) {
-      return NextResponse.json(
-        { error: 'Missing required fields: subdomain, userEmail, and message are required' },
-        { status: 400, headers: corsHeaders }
-      );
-    }
 
     const supabase = getSupabaseClient();
     if (!supabase) {

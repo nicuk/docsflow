@@ -1,8 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { getCORSHeaders } from '@/lib/utils';
-import { validateTenantContext } from '@/lib/api-tenant-validation';
+import { requireMember } from '@/lib/server-auth';
 import { aiProvider } from '@/lib/ai/providers';
 import { generatePersonaPrompts, INDUSTRY_PRESETS } from '@/lib/persona-prompt-generator';
+import { parseBody } from '@/lib/validation';
+
+const regenerateSchema = z.object({
+  tenantId: z.string().min(1).max(100),
+  currentPersona: z
+    .object({
+      industry: z.string().max(100).nullish(),
+      custom_instructions: z.string().max(10_000).nullish(),
+    })
+    .nullish(),
+});
 
 export async function OPTIONS(request: NextRequest) {
   return new NextResponse(null, {
@@ -16,14 +28,14 @@ export async function POST(request: NextRequest) {
   const corsHeaders = getCORSHeaders(origin);
 
   try {
-    const { tenantId, currentPersona } = await request.json();
+    const body = await parseBody(request, regenerateSchema, corsHeaders);
+    if (body instanceof NextResponse) return body;
+    const { tenantId, currentPersona } = body;
 
-    if (!tenantId) {
-      return NextResponse.json(
-        { error: 'Tenant ID is required' },
-        { status: 400, headers: corsHeaders }
-      );
-    }
+    // Every call is a paid model call. This route had no sign-in check, so
+    // anyone who found it could run them up.
+    const member = await requireMember({ admin: true, tenantId, headers: corsHeaders });
+    if (member instanceof NextResponse) return member;
 
     const industry = currentPersona?.industry || 'general';
     const preset = INDUSTRY_PRESETS[industry] || INDUSTRY_PRESETS.general;

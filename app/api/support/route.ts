@@ -1,5 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { getCORSHeaders } from '@/lib/utils';
+import { emailField, parseBody } from '@/lib/validation';
+
+const supportSchema = z.object({
+  subject: z.string().trim().min(1).max(200),
+  message: z.string().trim().min(1).max(5000),
+  email: emailField,
+  priority: z.string().max(20).default('normal'),
+});
 
 export async function OPTIONS(request: NextRequest) {
   const origin = request.headers.get('origin');
@@ -58,14 +67,9 @@ export async function POST(request: NextRequest) {
   const corsHeaders = getCORSHeaders(origin);
   
   try {
-    const { subject, message, email, priority = 'normal' } = await request.json();
-    
-    if (!subject || !message || !email) {
-      return NextResponse.json(
-        { error: 'Subject, message, and email are required' },
-        { status: 400, headers: corsHeaders }
-      );
-    }
+    const body = await parseBody(request, supportSchema, corsHeaders);
+    if (body instanceof NextResponse) return body;
+    const { priority } = body;
     
     const ticketId = `TICKET-${Date.now()}`;
     
