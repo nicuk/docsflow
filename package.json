@@ -107,7 +107,7 @@
     "@types/react-dom": "^18",
     "autoprefixer": "^10.0.1",
     "dotenv": "^16.3.1",
-    "eslint": "^8",
+    "eslint": "^10",
     "eslint-config-next": "^15.5.31",
     "node-fetch": "^3.3.2",
     "playwright": "^1.55.1",
