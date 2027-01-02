@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -28,3 +28,20 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run lint
       - run: npm test
+      # The tests never load the styles or check types, so an update can pass them
+      # and still break the site. Placeholder settings: nothing here is a real key.
+      - name: Build
+        run: |
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY="pk_test_$(printf 'example.clerk.accounts.dev$' | base64)" npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
+          NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder
+          SUPABASE_SERVICE_ROLE_KEY: placeholder
+          CLERK_SECRET_KEY: placeholder
+          STRIPE_SECRET_KEY: placeholder
+          RESEND_API_KEY: placeholder
+          OPENAI_API_KEY: placeholder
+          OPENROUTER_API_KEY: placeholder
+          PINECONE_API_KEY: placeholder
+          PINECONE_INDEX: placeholder
