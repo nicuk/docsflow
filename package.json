@@ -108,7 +108,7 @@
     "autoprefixer": "^10.7.1",
     "dotenv": "^18.0.10",
     "eslint": "^8",
-    "eslint-config-next": "^15.5.31",
+    "eslint-config-next": "^16.5.3",
     "node-fetch": "^3.3.2",
     "playwright": "^1.66.1",
     "postcss": "^8.5.35",
