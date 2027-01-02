@@ -24,7 +24,7 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint app components contexts hooks lib tests/security middleware.ts --ext .ts,.tsx",
+    "lint": "eslint app components contexts hooks lib tests/security tests/payments middleware.ts --ext .ts,.tsx",
     "test": "vitest run"
   },
   "dependencies": {
@@ -94,7 +94,7 @@
     "react-resizable-panels": "^2.0.0",
     "resend": "^6.51.2",
     "sonner": "^2.0.8",
-    "stripe": "^18.5.0",
+    "stripe": "^23.4.0",
     "tailwind-merge": "^3.7.3",
     "tailwindcss-animate": "^1.0.7",
     "vaul": "^1.1.2",

@@ -7,6 +7,8 @@ import Stripe from 'stripe';
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET!;
 
 export async function POST(request: NextRequest) {
+  let received = 'unknown event';
+
   try {
     const body = await request.text();
     const headersList = await headers();
@@ -30,6 +32,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    received = `${event.type} ${event.id}`;
+
     // Initialize Supabase client
     const supabase = createServerClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -51,15 +55,10 @@ export async function POST(request: NextRequest) {
         break;
       }
       
-      case 'invoice.payment_succeeded': {
-        const invoice = event.data.object as Stripe.Invoice;
-        await handlePaymentSucceeded(invoice, supabase);
-        break;
-      }
-      
+      case 'invoice.payment_succeeded':
       case 'invoice.payment_failed': {
         const invoice = event.data.object as Stripe.Invoice;
-        await handlePaymentFailed(invoice, supabase);
+        await handleInvoicePayment(invoice, supabase);
         break;
       }
       
@@ -82,6 +81,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ received: true });
 
   } catch (error) {
+    // A 500 makes Stripe send the event again later, and lists it as failed in its dashboard.
+    console.error(`Stripe webhook failed (${received}):`, error);
     return NextResponse.json(
       { error: 'Webhook handler failed' },
       { status: 500 }
@@ -89,143 +90,118 @@ export async function POST(request: NextRequest) {
   }
 }
 
+// The handlers throw when a change cannot be saved, so POST answers 500 and Stripe retries.
+
 async function handleCheckoutCompleted(session: Stripe.Checkout.Session, supabase: any) {
   const tenantId = session.metadata?.tenantId;
-  
-  if (!tenantId) {
+
+  if (!tenantId || !session.subscription) {
     return;
   }
 
-  try {
-    // Get subscription details
-    const subscription = await stripe.subscriptions.retrieve(session.subscription as string) as any;
-    
-    // Determine plan type from price ID
-    const priceId = subscription.items.data[0].price.id;
-    let planType = 'starter';
-    
-    // Map price ID to plan type (you'll need to set these in your .env)
-    if (priceId === process.env.STRIPE_PROFESSIONAL_PRICE_ID) planType = 'professional';
-    else if (priceId === process.env.STRIPE_ENTERPRISE_PRICE_ID) planType = 'enterprise';
-    else if (priceId === process.env.STRIPE_UNLIMITED_PRICE_ID) planType = 'unlimited';
+  const subscription = await stripe.subscriptions.retrieve(idOf(session.subscription));
 
-    // Update tenant with subscription info
-    const { error: tenantError } = await supabase
-      .from('tenants')
-      .update({
-        plan_type: planType,
-        subscription_status: 'active',
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', tenantId);
+  // Determine plan type from price ID
+  const price = subscription.items.data[0].price;
+  let planType = 'starter';
 
-    if (tenantError) {
-      return;
-    }
+  // Map price ID to plan type (you'll need to set these in your .env)
+  if (price.id === process.env.STRIPE_PROFESSIONAL_PRICE_ID) planType = 'professional';
+  else if (price.id === process.env.STRIPE_ENTERPRISE_PRICE_ID) planType = 'enterprise';
+  else if (price.id === process.env.STRIPE_UNLIMITED_PRICE_ID) planType = 'unlimited';
 
-    // Create or update subscription record
-    const { error: subscriptionError } = await supabase
-      .from('subscriptions')
-      .upsert({
-        tenant_id: tenantId,
-        stripe_subscription_id: subscription.id,
-        stripe_customer_id: subscription.customer as string,
-        plan_name: planType,
-        status: subscription.status,
-        current_period_start: new Date(subscription.current_period_start * 1000).toISOString(),
-        current_period_end: new Date(subscription.current_period_end * 1000).toISOString(),
-        price_cents: subscription.items.data[0].price.unit_amount || 0,
-        currency: subscription.items.data[0].price.currency || 'usd',
-        billing_cycle: subscription.items.data[0].price.recurring?.interval || 'monthly',
-        updated_at: new Date().toISOString()
-      });
+  // Update tenant with subscription info
+  const { error: tenantError } = await supabase
+    .from('tenants')
+    .update({
+      plan_type: planType,
+      subscription_status: 'active',
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', tenantId);
 
-    if (subscriptionError) {
-      console.error('Failed to create subscription record:', subscriptionError);
-    }
+  if (tenantError) throw tenantError;
 
-  } catch (error) {
-    console.error('Checkout completion handler failed:', error);
+  // Stripe can send the same event twice, so match on its id instead of adding a second row.
+  const { error: subscriptionError } = await supabase
+    .from('subscriptions')
+    .upsert({
+      tenant_id: tenantId,
+      stripe_subscription_id: subscription.id,
+      stripe_customer_id: idOf(subscription.customer),
+      plan_name: planType,
+      price_cents: price.unit_amount || 0,
+      currency: price.currency || 'usd',
+      billing_cycle: price.recurring?.interval === 'year' ? 'yearly' : 'monthly',
+      ...statusAndPeriod(subscription),
+    }, { onConflict: 'stripe_subscription_id' });
+
+  if (subscriptionError) throw subscriptionError;
+}
+
+/**
+ * Paid or failed, save what Stripe says about the subscription now. Events can
+ * arrive late or out of order, and an invoice's own period is the one before the
+ * period being paid for.
+ */
+async function handleInvoicePayment(invoice: Stripe.Invoice, supabase: any) {
+  // Moved under `parent` in Stripe's 2025-03-31 API; older webhook endpoints still send the first form.
+  const subscription =
+    (invoice as any).subscription ?? invoice.parent?.subscription_details?.subscription;
+  if (!subscription) return;
+
+  await handleSubscriptionUpdated(await stripe.subscriptions.retrieve(idOf(subscription)), supabase);
+}
+
+async function handleSubscriptionUpdated(subscription: Stripe.Subscription, supabase: any) {
+  const { error } = await supabase
+    .from('subscriptions')
+    .update(statusAndPeriod(subscription))
+    .eq('stripe_subscription_id', subscription.id);
+
+  if (error) throw error;
+}
+
+async function handleSubscriptionCanceled(subscription: Stripe.Subscription, supabase: any) {
+  const { error } = await supabase
+    .from('subscriptions')
+    .update({
+      status: 'canceled',
+      updated_at: new Date().toISOString()
+    })
+    .eq('stripe_subscription_id', subscription.id);
+
+  if (error) throw error;
+}
+
+/** The columns of `subscriptions` that follow Stripe. */
+function statusAndPeriod(subscription: Stripe.Subscription) {
+  // Moved onto each item in Stripe's 2025-03-31 API; older webhook endpoints still send the second form.
+  const period = subscription.items.data[0]?.current_period_end
+    ? subscription.items.data[0]
+    : (subscription as any);
+
+  return {
+    status: savedStatus(subscription.status),
+    current_period_start: new Date(period.current_period_start * 1000).toISOString(),
+    current_period_end: new Date(period.current_period_end * 1000).toISOString(),
+    updated_at: new Date().toISOString()
+  };
+}
+
+/** The `subscriptions` table accepts only these four statuses; Stripe has more. */
+function savedStatus(status: Stripe.Subscription.Status) {
+  switch (status) {
+    case 'active':
+    case 'trialing':
+    case 'canceled':
+      return status;
+    case 'incomplete_expired':
+      return 'canceled';
+    default:
+      return 'past_due';
   }
 }
 
-async function handlePaymentSucceeded(invoice: any, supabase: any) {
-  if (!invoice.subscription) return;
-
-  try {
-    const { error } = await supabase
-      .from('subscriptions')
-      .update({
-        status: 'active',
-        current_period_start: new Date(invoice.period_start * 1000).toISOString(),
-        current_period_end: new Date(invoice.period_end * 1000).toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('stripe_subscription_id', invoice.subscription);
-
-    if (error) {
-      console.error('Failed to update subscription after payment:', error);
-    }
-  } catch (error) {
-    console.error('Payment succeeded handler failed:', error);
-  }
-}
-
-async function handlePaymentFailed(invoice: any, supabase: any) {
-  if (!invoice.subscription) return;
-
-  try {
-    const { error } = await supabase
-      .from('subscriptions')
-      .update({
-        status: 'past_due',
-        updated_at: new Date().toISOString()
-      })
-      .eq('stripe_subscription_id', invoice.subscription);
-
-    if (error) {
-      console.error('Failed to update subscription after failed payment:', error);
-    }
-  } catch (error) {
-    console.error('Payment failed handler failed:', error);
-  }
-}
-
-async function handleSubscriptionUpdated(subscription: any, supabase: any) {
-  try {
-    const { error } = await supabase
-      .from('subscriptions')
-      .update({
-        status: subscription.status,
-        current_period_start: new Date(subscription.current_period_start * 1000).toISOString(),
-        current_period_end: new Date(subscription.current_period_end * 1000).toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('stripe_subscription_id', subscription.id);
-
-    if (error) {
-      console.error('Failed to update subscription:', error);
-    }
-  } catch (error) {
-    console.error('Subscription updated handler failed:', error);
-  }
-}
-
-async function handleSubscriptionCanceled(subscription: any, supabase: any) {
-  try {
-    const { error } = await supabase
-      .from('subscriptions')
-      .update({
-        status: 'canceled',
-        updated_at: new Date().toISOString()
-      })
-      .eq('stripe_subscription_id', subscription.id);
-
-    if (error) {
-      console.error('Failed to update canceled subscription:', error);
-    }
-  } catch (error) {
-    console.error('Subscription canceled handler failed:', error);
-  }
-}
-
+/** Stripe sends a linked object as its id, or in full when asked to expand it. */
+const idOf = (linked: string | { id: string }) => (typeof linked === 'string' ? linked : linked.id);

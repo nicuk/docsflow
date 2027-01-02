@@ -1,5 +1,5 @@
-# Runs the security regression tests (tests/security) on every pull request
-# and every push to main. Without a runner they are documentation: each one
+# Runs the regression tests (tests/security, tests/payments) on every pull request
+# and every push to main. Without a runner they are documentation: each security one
 # pins a request that used to succeed for someone it shouldn't have, and a
 # test nobody runs cannot catch that request coming back.
 name: Tests
