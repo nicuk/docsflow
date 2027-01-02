@@ -58,13 +58,16 @@ export async function POST(request: NextRequest) {
       case 'invoice.payment_succeeded':
       case 'invoice.payment_failed': {
         const invoice = event.data.object as Stripe.Invoice;
-        await handleInvoicePayment(invoice, supabase);
+        // Moved under `parent` in Stripe's 2025-03-31 API; older webhook endpoints still send the first form.
+        const subscription =
+          (invoice as any).subscription ?? invoice.parent?.subscription_details?.subscription;
+        if (subscription) await refreshSubscription(idOf(subscription), supabase);
         break;
       }
       
       case 'customer.subscription.updated': {
         const subscription = event.data.object as Stripe.Subscription;
-        await handleSubscriptionUpdated(subscription, supabase);
+        await refreshSubscription(subscription.id, supabase);
         break;
       }
       
@@ -91,6 +94,8 @@ export async function POST(request: NextRequest) {
 }
 
 // The handlers throw when a change cannot be saved, so POST answers 500 and Stripe retries.
+// A retry can arrive days later, after newer events, so they save what Stripe says about the
+// subscription now rather than what the event said then.
 
 async function handleCheckoutCompleted(session: Stripe.Checkout.Session, supabase: any) {
   const tenantId = session.metadata?.tenantId;
@@ -110,18 +115,6 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session, supabas
   else if (price.id === process.env.STRIPE_ENTERPRISE_PRICE_ID) planType = 'enterprise';
   else if (price.id === process.env.STRIPE_UNLIMITED_PRICE_ID) planType = 'unlimited';
 
-  // Update tenant with subscription info
-  const { error: tenantError } = await supabase
-    .from('tenants')
-    .update({
-      plan_type: planType,
-      subscription_status: 'active',
-      updated_at: new Date().toISOString()
-    })
-    .eq('id', tenantId);
-
-  if (tenantError) throw tenantError;
-
   // Stripe can send the same event twice, so match on its id instead of adding a second row.
   const { error: subscriptionError } = await supabase
     .from('subscriptions')
@@ -137,23 +130,26 @@ async function handleCheckoutCompleted(session: Stripe.Checkout.Session, supabas
     }, { onConflict: 'stripe_subscription_id' });
 
   if (subscriptionError) throw subscriptionError;
+
+  // A late retry can be for a subscription that has since ended and been replaced.
+  if (subscription.status !== 'active' && subscription.status !== 'trialing') return;
+
+  // Update tenant with subscription info
+  const { error: tenantError } = await supabase
+    .from('tenants')
+    .update({
+      plan_type: planType,
+      subscription_status: 'active',
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', tenantId);
+
+  if (tenantError) throw tenantError;
 }
 
-/**
- * Paid or failed, save what Stripe says about the subscription now. Events can
- * arrive late or out of order, and an invoice's own period is the one before the
- * period being paid for.
- */
-async function handleInvoicePayment(invoice: Stripe.Invoice, supabase: any) {
-  // Moved under `parent` in Stripe's 2025-03-31 API; older webhook endpoints still send the first form.
-  const subscription =
-    (invoice as any).subscription ?? invoice.parent?.subscription_details?.subscription;
-  if (!subscription) return;
+async function refreshSubscription(subscriptionId: string, supabase: any) {
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
 
-  await handleSubscriptionUpdated(await stripe.subscriptions.retrieve(idOf(subscription)), supabase);
-}
-
-async function handleSubscriptionUpdated(subscription: Stripe.Subscription, supabase: any) {
   const { error } = await supabase
     .from('subscriptions')
     .update(statusAndPeriod(subscription))

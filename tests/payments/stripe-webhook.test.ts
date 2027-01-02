@@ -167,6 +167,18 @@ describe('after a checkout', () => {
     expect(console.error).toHaveBeenCalled();
   });
 
+  it('a retry for a subscription since canceled does not replace the plan bought after it', async () => {
+    db.current.failing.add('subscriptions');
+    expect((await send('checkout.session.completed', checkout)).status).toBe(500);
+    db.current.failing.clear();
+    db.current.tables.tenants[0].plan_type = 'enterprise';
+
+    stripeHas(subscription({ status: 'canceled' }));
+    expect((await send('checkout.session.completed', checkout)).status).toBe(200);
+    expect(saved()[0].status).toBe('canceled');
+    expect(db.current.tables.tenants[0].plan_type).toBe('enterprise');
+  });
+
   it('ignores a checkout that is not for a workspace subscription', async () => {
     expect((await send('checkout.session.completed', { ...checkout, metadata: {} })).status).toBe(200);
     expect((await send('checkout.session.completed', { ...checkout, subscription: null })).status).toBe(200);
@@ -219,8 +231,20 @@ describe('after a renewal', () => {
 
   it('a changed subscription updates the status and dates', async () => {
     const changed = subscription({ status: 'trialing' });
+    stripeHas(changed);
     expect((await send('customer.subscription.updated', changed)).status).toBe(200);
     expect(saved()[0]).toMatchObject({ status: 'trialing', current_period_end: iso(END) });
+  });
+
+  it('a retried update does not bring back a subscription canceled since', async () => {
+    db.current.failing.add('subscriptions');
+    expect((await send('customer.subscription.updated', subscription())).status).toBe(500);
+    db.current.failing.clear();
+    await send('customer.subscription.deleted', subscription({ status: 'canceled' }));
+
+    stripeHas(subscription({ status: 'canceled' }));
+    expect((await send('customer.subscription.updated', subscription())).status).toBe(200);
+    expect(saved()[0].status).toBe('canceled');
   });
 
   it('a canceled subscription is marked canceled', async () => {
